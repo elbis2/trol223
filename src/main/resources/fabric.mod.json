@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "trollpvp",
+  "version": "1.0.0",
+  "name": "Troll PvP",
+  "environment": "client",
+  "entrypoints": { "client": ["com.hakan.trollpvp.TrollPvpClient"] },
+  "depends": { "fabricloader": ">=0.17.0", "minecraft": "1.21.11", "java": ">=21", "fabric-api": "*" }
+}
