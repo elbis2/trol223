@@ -13,6 +13,7 @@ import net.minecraft.client.util.InputUtil;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.text.Text;
@@ -26,18 +27,18 @@ public class TrollPvpClient implements ClientModInitializer {
 
     private static final int TAP_TICKS = 2;
 
-    private enum Tap {
-        W, S, KAPALI
-    }
+    private enum Tap { W, S, KAPALI }
+    private enum AxeState { IDLE, ATTACKING, WAIT_SHIELD, SWORD }
 
     private boolean autoAxe = true;
     private Tap tapMode = Tap.W;
+    private AxeState axeState = AxeState.IDLE;
 
     private int tapTicks = 0;
     private boolean tapActive = false;
 
-    private int returnSlot = -1;
-    private boolean axeSelected = false;
+    private int comboTimer = 0;
+    private int targetId = -1;
 
     @Override
     public void onInitializeClient() {
@@ -80,7 +81,6 @@ public class TrollPvpClient implements ClientModInitializer {
                 tapMode = Tap.values()[
                     (tapMode.ordinal() + 1) % Tap.values().length
                 ];
-
                 say(player, "Tap modu: §e" + tapMode);
             }
 
@@ -113,7 +113,6 @@ public class TrollPvpClient implements ClientModInitializer {
         if (mc.currentScreen != null) return;
 
         if (tapTicks > 0) {
-
             tapTicks--;
             tapActive = true;
 
@@ -124,9 +123,7 @@ public class TrollPvpClient implements ClientModInitializer {
             }
 
         } else if (tapActive) {
-
             tapActive = false;
-
             mc.options.backKey.setPressed(false);
             KeyBinding.updatePressedStates();
         }
@@ -138,53 +135,98 @@ public class TrollPvpClient implements ClientModInitializer {
     ) {
 
         if (!autoAxe || mc.currentScreen != null) {
-            restoreSlot(player);
+            restoreSword(player);
             return;
         }
 
+        if (comboTimer > 0) comboTimer--;
+
         if (!(mc.crosshairTarget instanceof EntityHitResult hit)) {
-            restoreSlot(player);
+            restoreSword(player);
             return;
         }
 
         if (!(hit.getEntity() instanceof PlayerEntity target)) {
-            restoreSlot(player);
+            restoreSword(player);
             return;
         }
 
-        if (!target.isAlive() || !target.isBlocking()) {
-            restoreSlot(player);
+        if (!target.isAlive()) {
+            restoreSword(player);
             return;
         }
 
-        if (player.isUsingItem()) return;
+        if (axeState == AxeState.IDLE) {
 
-        ItemStack axe = player.getInventory().getStack(1);
+            if (!target.isBlocking()) return;
 
-        if (!axe.isIn(ItemTags.AXES)) return;
+            ItemStack axe = player.getInventory().getStack(1);
 
-        if (!axeSelected) {
-            returnSlot = player.getInventory().getSelectedSlot();
+            if (!axe.isIn(ItemTags.AXES)) return;
+
+            targetId = target.getId();
+
             player.getInventory().setSelectedSlot(1);
-            axeSelected = true;
+
+            axeState = AxeState.ATTACKING;
+            comboTimer = 2;
+        }
+
+        if (target.getId() != targetId) {
+            restoreSword(player);
+            return;
+        }
+
+        if (axeState == AxeState.ATTACKING) {
+
+            if (comboTimer > 0) return;
+
+            mc.interactionManager.attackEntity(player, target);
+            player.swingHand(Hand.MAIN_HAND);
+
+            axeState = AxeState.WAIT_SHIELD;
+            comboTimer = 2;
+            return;
+        }
+
+        if (axeState == AxeState.WAIT_SHIELD) {
+
+            if (target.isBlocking()) return;
+
+            player.getInventory().setSelectedSlot(0);
+            axeState = AxeState.SWORD;
+            comboTimer = 0;
+            return;
+        }
+
+        if (axeState == AxeState.SWORD) {
+            if (comboTimer > 0) return;
+
+            if (player.getAttackCooldownProgress(0.0f) >= 0.9f) {
+                mc.interactionManager.attackEntity(player, target);
+                player.swingHand(Hand.MAIN_HAND);
+                axeState = AxeState.IDLE;
+                targetId = -1;
+            }
         }
     }
 
-    private void restoreSlot(ClientPlayerEntity player) {
-
-        if (axeSelected && returnSlot >= 0) {
-            player.getInventory().setSelectedSlot(returnSlot);
+    private void restoreSword(ClientPlayerEntity player) {
+        if (axeState != AxeState.IDLE) {
+            player.getInventory().setSelectedSlot(0);
         }
 
-        axeSelected = false;
-        returnSlot = -1;
+        axeState = AxeState.IDLE;
+        targetId = -1;
+        comboTimer = 0;
     }
 
     private void reset() {
         tapTicks = 0;
         tapActive = false;
-        axeSelected = false;
-        returnSlot = -1;
+        comboTimer = 0;
+        targetId = -1;
+        axeState = AxeState.IDLE;
     }
 
     private static void say(
