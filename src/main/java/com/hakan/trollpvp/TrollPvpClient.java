@@ -1,132 +1,199 @@
+
 package com.hakan.trollpvp;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.text.Text;
 import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
+
 import org.lwjgl.glfw.GLFW;
 
 public class TrollPvpClient implements ClientModInitializer {
 
-    // ==================== AYARLAR ====================
-    private static final int TAP_TICKS = 2;          // W/S tap süresi (çok temiz)
+    private static final int TAP_TICKS = 2;
 
-    private enum Tap { W, S, KAPALI }
+    private enum Tap {
+        W, S, KAPALI
+    }
 
-    private boolean shieldWarning = true;
+    private boolean autoAxe = true;
     private Tap tapMode = Tap.W;
 
-    // Tap
     private int tapTicks = 0;
     private boolean tapActive = false;
 
-    // Kalkan uyarısı
-    private boolean warningShown = false;
+    private int returnSlot = -1;
+    private boolean axeSelected = false;
 
     @Override
     public void onInitializeClient() {
-        KeyBinding warnKey = key("Troll: Kalkan Uyarısı", GLFW.GLFW_KEY_J);
-        KeyBinding tapKey = key("Troll: W-Tap / S-Tap", GLFW.GLFW_KEY_N);
+
+        KeyBinding axeKey = KeyBindingHelper.registerKeyBinding(
+            new KeyBinding(
+                "Troll: Otomatik Balta",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_J,
+                KeyBinding.Category.MISC
+            )
+        );
+
+        KeyBinding tapKey = KeyBindingHelper.registerKeyBinding(
+            new KeyBinding(
+                "Troll: W-Tap / S-Tap",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_N,
+                KeyBinding.Category.MISC
+            )
+        );
 
         ClientTickEvents.START_CLIENT_TICK.register(mc -> {
+
             ClientPlayerEntity player = mc.player;
-            if (player == null || mc.world == null || !player.isAlive()) {
+
+            if (player == null || mc.world == null ||
+                mc.interactionManager == null || !player.isAlive()) {
                 reset();
                 return;
             }
 
-            // Tuşlar
-            while (warnKey.wasPressed()) {
-                shieldWarning = !shieldWarning;
-                warningShown = false;
-                say(player, "Kalkan uyarısı: " + (shieldWarning ? "§aAÇIK" : "§cKAPALI"));
+            while (axeKey.wasPressed()) {
+                autoAxe = !autoAxe;
+                say(player, "Otomatik balta: " +
+                    (autoAxe ? "§aAÇIK" : "§cKAPALI"));
             }
+
             while (tapKey.wasPressed()) {
-                tapMode = Tap.values()[(tapMode.ordinal() + 1) % Tap.values().length];
+                tapMode = Tap.values()[
+                    (tapMode.ordinal() + 1) % Tap.values().length
+                ];
+
                 say(player, "Tap modu: §e" + tapMode);
             }
 
             tickTap(mc);
-            tickShieldWarning(mc, player);
+            tickAxe(mc, player);
         });
 
-        // Her vuruşta W/S Tap tetikle
-        AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
-            MinecraftClient mc = MinecraftClient.getInstance();
-            if (world.isClient()
+        AttackEntityCallback.EVENT.register(
+            (player, world, hand, entity, hit) -> {
+
+                MinecraftClient mc = MinecraftClient.getInstance();
+
+                if (world.isClient()
                     && player == mc.player
                     && tapMode != Tap.KAPALI
                     && entity instanceof LivingEntity
                     && player.isSprinting()
                     && mc.options.forwardKey.isPressed()) {
 
-                tapTicks = TAP_TICKS;
+                    tapTicks = TAP_TICKS;
+                }
+
+                return ActionResult.PASS;
             }
-            return ActionResult.PASS;
-        });
+        );
     }
 
-    private static KeyBinding key(String name, int code) {
-        return KeyBindingHelper.registerKeyBinding(
-                new KeyBinding(name, InputUtil.Type.KEYSYM, code, KeyBinding.Category.MISC));
+    private void tickTap(MinecraftClient mc) {
+
+        if (mc.currentScreen != null) return;
+
+        if (tapTicks > 0) {
+
+            tapTicks--;
+            tapActive = true;
+
+            mc.options.forwardKey.setPressed(false);
+
+            if (tapMode == Tap.S) {
+                mc.options.backKey.setPressed(true);
+            }
+
+        } else if (tapActive) {
+
+            tapActive = false;
+
+            mc.options.backKey.setPressed(false);
+            KeyBinding.updatePressedStates();
+        }
     }
 
-    private static void say(ClientPlayerEntity player, String msg) {
-        player.sendMessage(Text.literal("§8[§bTroll§8] §f" + msg), true);
+    private void tickAxe(
+        MinecraftClient mc,
+        ClientPlayerEntity player
+    ) {
+
+        if (!autoAxe || mc.currentScreen != null) {
+            restoreSlot(player);
+            return;
+        }
+
+        if (!(mc.crosshairTarget instanceof EntityHitResult hit)) {
+            restoreSlot(player);
+            return;
+        }
+
+        if (!(hit.getEntity() instanceof PlayerEntity target)) {
+            restoreSlot(player);
+            return;
+        }
+
+        if (!target.isAlive() || !target.isBlocking()) {
+            restoreSlot(player);
+            return;
+        }
+
+        if (player.isUsingItem()) return;
+
+        ItemStack axe = player.getInventory().getStack(1);
+
+        if (!axe.isIn(ItemTags.AXES)) return;
+
+        if (!axeSelected) {
+            returnSlot = player.getInventory().getSelectedSlot();
+            player.getInventory().setSelectedSlot(1);
+            axeSelected = true;
+        }
+    }
+
+    private void restoreSlot(ClientPlayerEntity player) {
+
+        if (axeSelected && returnSlot >= 0) {
+            player.getInventory().setSelectedSlot(returnSlot);
+        }
+
+        axeSelected = false;
+        returnSlot = -1;
     }
 
     private void reset() {
         tapTicks = 0;
         tapActive = false;
-        warningShown = false;
+        axeSelected = false;
+        returnSlot = -1;
     }
 
-    // ==================== MUHTEŞEM W / S TAP ====================
-    private void tickTap(MinecraftClient mc) {
-        if (tapTicks > 0 && mc.currentScreen == null) {
-            tapTicks--;
-            tapActive = true;
-
-            // Forward'ı kes
-            mc.options.forwardKey.setPressed(false);
-
-            // S-Tap ise geri bas
-            if (tapMode == Tap.S) {
-                mc.options.backKey.setPressed(true);
-            }
-        } else if (tapActive) {
-            tapActive = false;
-            if (mc.currentScreen == null) {
-                // Tuşları gerçek haline geri döndür (çok önemli)
-                KeyBinding.updatePressedStates();
-            }
-        }
-    }
-
-    // ==================== KALKAN UYARISI (vuruşu sen yaparsın) ====================
-    private void tickShieldWarning(MinecraftClient mc, ClientPlayerEntity player) {
-        boolean blocking = shieldWarning
-                && mc.currentScreen == null
-                && mc.crosshairTarget instanceof EntityHitResult hit
-                && hit.getEntity() instanceof PlayerEntity target
-                && target.isAlive()
-                && target.isBlocking();
-
-        if (blocking) {
-            say(player, "§c§lKALKAN! §fBaltaya geç (2)");
-            warningShown = true;
-        } else if (warningShown) {
-            player.sendMessage(Text.empty(), true);
-            warningShown = false;
-        }
+    private static void say(
+        ClientPlayerEntity player,
+        String message
+    ) {
+        player.sendMessage(
+            Text.literal("§8[§bTroll§8] §f" + message),
+            true
+        );
     }
 }
