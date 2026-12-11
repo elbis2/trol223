@@ -1,6 +1,5 @@
 package com.hakan.trollpvp;
 
-import java.util.function.Predicate;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
@@ -27,9 +26,7 @@ public class TrollPvpClient implements ClientModInitializer {
     private static final int RAISE_AT = 8;     // patlamaya bu kadar kala kalkan kalkar
     private static final int HOLD_WINDOW = 14; // sıradaki TNT bu kadar yakınsa kalkan inmez
     private static final double RANGE = 9.0;   // blok
-    private static final int TAP_TICKS = 1;
-    private static final int AXE_SLOT = 1;     // 2. slot
-    private static final int SHIELD_SLOT = 2;  // 3. slot
+    private static final int TAP_TICKS = 2;
 
     private enum Tap { W, S, KAPALI }
 
@@ -45,9 +42,6 @@ public class TrollPvpClient implements ClientModInitializer {
     private int axeCooldown;
     private int axeReturnSlot = -1;
     private int axeReturnTicks;
-    private int axeUsedSlot = -1;
-    private int shieldSlot = -1;
-    private boolean yielded; // slotu elle değiştirdin: kalkan karışmaz
 
     @Override
     public void onInitializeClient() {
@@ -75,7 +69,7 @@ public class TrollPvpClient implements ClientModInitializer {
             }
             if (!allowed(mc)) return;
 
-            tickTap(mc, player);
+            tickTap(mc);
             tickShield(mc, player);
             tickAxe(mc, player);
         });
@@ -114,37 +108,23 @@ public class TrollPvpClient implements ClientModInitializer {
         axeReturnTicks = 0;
         tapTicks = 0;
         tapActive = false;
-        yielded = false;
     }
 
-    private void tickTap(MinecraftClient mc, ClientPlayerEntity player) {
+    private void tickTap(MinecraftClient mc) {
         if (tapTicks > 0 && mc.currentScreen == null) {
             tapTicks--;
             tapActive = true;
             mc.options.forwardKey.setPressed(false);
             if (tapMode == Tap.S) mc.options.backKey.setPressed(true);
-            return;
-        }
-        if (mc.currentScreen != null) {
+        } else if (tapActive) {
             tapActive = false;
-            return;
-        }
-        if (tapActive) {
-            tapActive = false;
-            KeyBinding.updatePressedStates();
-        }
-        // Otomatik koşma: W basılıyken Ctrl tutmana gerek yok.
-        if (mc.options.forwardKey.isPressed() && !mc.options.sneakKey.isPressed()
-                && !player.isUsingItem() && !player.horizontalCollision
-                && player.getHungerManager().getFoodLevel() > 6) {
-            player.setSprinting(true);
+            if (mc.currentScreen == null) KeyBinding.updatePressedStates();
         }
     }
 
     private void tickShield(MinecraftClient mc, ClientPlayerEntity player) {
         int fuse = Integer.MAX_VALUE;
         if (autoShield && mc.currentScreen == null) {
-            // Her yöndeki TNT sayılır, kamera hiç dönmez.
             for (TntEntity tnt : mc.world.getEntitiesByClass(TntEntity.class,
                     player.getBoundingBox().expand(RANGE), t -> true)) {
                 if (player.squaredDistanceTo(tnt) <= RANGE * RANGE) {
@@ -152,25 +132,23 @@ public class TrollPvpClient implements ClientModInitializer {
                 }
             }
         }
-        if (fuse > HOLD_WINDOW) yielded = false;
 
         if (!shieldByMod) {
-            if (yielded || fuse > RAISE_AT || shieldUp(player)) return;
+            if (fuse > RAISE_AT || shieldUp(player)) return;
             finishAxe(player);
             shieldByMod = raiseShield(mc, player);
-            lowerDelay = 2;
-        } else if (shieldSlot >= 0 && player.getInventory().getSelectedSlot() != shieldSlot) {
-            // Slotu sen değiştirdin: kontrol sende.
-            yielded = true;
-            previousSlot = -1;
-            lowerShield(mc, player);
+            lowerDelay = 4;
         } else if (fuse <= HOLD_WINDOW) {
-            lowerDelay = 2;
+            lowerDelay = 4;
             raiseShield(mc, player);
         } else if (--lowerDelay > 0) {
             raiseShield(mc, player);
         } else {
-            lowerShield(mc, player);
+            mc.options.useKey.setPressed(false);
+            mc.interactionManager.stopUsingItem(player);
+            if (previousSlot >= 0) player.getInventory().setSelectedSlot(previousSlot);
+            previousSlot = -1;
+            shieldByMod = false;
         }
     }
 
@@ -180,56 +158,37 @@ public class TrollPvpClient implements ClientModInitializer {
 
     private boolean raiseShield(MinecraftClient mc, ClientPlayerEntity player) {
         boolean offhand = player.getOffHandStack().isOf(Items.SHIELD);
-        int slot = offhand ? -1 : findSlot(player, SHIELD_SLOT, stack -> stack.isOf(Items.SHIELD));
+        int slot = offhand ? -1 : findShield(player);
         if (!offhand && slot < 0) return false;
 
         ItemStack shield = offhand ? player.getOffHandStack() : player.getInventory().getStack(slot);
         if (player.getItemCooldownManager().isCoolingDown(shield)) {
-            setUse(mc, false);
+            mc.options.useKey.setPressed(false);
             return shieldByMod;
         }
         if (!offhand && player.getInventory().getSelectedSlot() != slot) {
             if (previousSlot < 0) previousSlot = player.getInventory().getSelectedSlot();
             player.getInventory().setSelectedSlot(slot);
         }
-        shieldSlot = slot;
         if (!shieldUp(player)) {
             if (player.isUsingItem()) mc.interactionManager.stopUsingItem(player);
             mc.interactionManager.interactItem(player, offhand ? Hand.OFF_HAND : Hand.MAIN_HAND);
         }
-        setUse(mc, true);
+        mc.options.useKey.setPressed(true);
         return true;
     }
 
-    private void lowerShield(MinecraftClient mc, ClientPlayerEntity player) {
-        setUse(mc, false);
-        mc.interactionManager.stopUsingItem(player);
-        if (previousSlot >= 0) player.getInventory().setSelectedSlot(previousSlot);
-        previousSlot = -1;
-        shieldByMod = false;
-    }
-
-    // "Basılı Tut" ve "Aç/Kapa" ayarlarının ikisinde de çalışır.
-    private static void setUse(MinecraftClient mc, boolean down) {
-        KeyBinding use = mc.options.useKey;
-        if (use.isPressed() != down) use.setPressed(down);
-        if (use.isPressed() != down) use.setPressed(true);
-    }
-
-    // Önce tercih edilen slota, sonra diğerlerine bakar.
-    private static int findSlot(ClientPlayerEntity player, int preferred, Predicate<ItemStack> match) {
-        if (match.test(player.getInventory().getStack(preferred))) return preferred;
+    // Önce 3. slota, sonra diğer slotlara bakar.
+    private static int findShield(ClientPlayerEntity player) {
+        if (player.getInventory().getStack(2).isOf(Items.SHIELD)) return 2;
         for (int i = 0; i < 9; i++) {
-            if (match.test(player.getInventory().getStack(i))) return i;
+            if (player.getInventory().getStack(i).isOf(Items.SHIELD)) return i;
         }
         return -1;
     }
 
     private void finishAxe(ClientPlayerEntity player) {
-        // Bu arada slotu sen değiştirdiysen geri almaz.
-        if (axeReturnSlot >= 0 && player.getInventory().getSelectedSlot() == axeUsedSlot) {
-            player.getInventory().setSelectedSlot(axeReturnSlot);
-        }
+        if (axeReturnSlot >= 0) player.getInventory().setSelectedSlot(axeReturnSlot);
         axeReturnSlot = -1;
         axeReturnTicks = 0;
     }
@@ -245,17 +204,18 @@ public class TrollPvpClient implements ClientModInitializer {
                 || !(hit.getEntity() instanceof PlayerEntity target)
                 || !target.isAlive() || !target.isBlocking()) return;
 
-        int axe = findSlot(player, AXE_SLOT, stack -> stack.isIn(ItemTags.AXES));
-        if (axe < 0) return;
-        int current = player.getInventory().getSelectedSlot();
-        if (current != axe) {
-            axeReturnSlot = current;
-            axeUsedSlot = axe;
-            axeReturnTicks = 2;
-            player.getInventory().setSelectedSlot(axe);
+        for (int i = 0; i < 9; i++) {
+            if (!player.getInventory().getStack(i).isIn(ItemTags.AXES)) continue;
+            int current = player.getInventory().getSelectedSlot();
+            if (current != i) {
+                axeReturnSlot = current;
+                axeReturnTicks = 4;
+                player.getInventory().setSelectedSlot(i);
+            }
+            mc.interactionManager.attackEntity(player, target);
+            player.swingHand(Hand.MAIN_HAND);
+            axeCooldown = 10;
+            return;
         }
-        mc.interactionManager.attackEntity(player, target);
-        player.swingHand(Hand.MAIN_HAND);
-        axeCooldown = 5;
     }
 }
