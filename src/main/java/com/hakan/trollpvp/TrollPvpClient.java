@@ -23,7 +23,8 @@ import org.lwjgl.glfw.GLFW;
 public class TrollPvpClient implements ClientModInitializer {
 
     // ==================== AYARLAR ====================
-    private static final int RAISE_AT = 5;        // fuse ≤ 5 → kalkan kaldır (ucu ucuna)
+    private static final int RAISE_AT = 5;        // fuse ≤ 5 olunca kaldır
+    private static final int HOLD_TICKS = 4;      // kalkanı sadece bu kadar tick tut, sonra zorla çek
     private static final double RANGE = 10.0;
     private static final int TAP_TICKS = 3;
 
@@ -35,8 +36,7 @@ public class TrollPvpClient implements ClientModInitializer {
 
     private boolean shieldByMod = false;
     private int previousSlot = -1;
-    private int shieldHoldTicks = 0;
-    private int noTntTicks = 0;
+    private int shieldTimer = 0;          // kaç tick daha tutacağız
 
     private int tapTicks = 0;
     private boolean tapActive = false;
@@ -100,8 +100,7 @@ public class TrollPvpClient implements ClientModInitializer {
     private void reset() {
         shieldByMod = false;
         previousSlot = -1;
-        shieldHoldTicks = 0;
-        noTntTicks = 0;
+        shieldTimer = 0;
         tapTicks = 0;
         tapActive = false;
         axeCooldown = 0;
@@ -126,48 +125,41 @@ public class TrollPvpClient implements ClientModInitializer {
         }
     }
 
-    // ==================== KALKAN (çoklu TNT) ====================
+    // ==================== KALKAN (bas-çek versiyonu) ====================
     private void tickShield(MinecraftClient mc, ClientPlayerEntity player) {
         if (!autoShield || mc.currentScreen != null) {
             if (shieldByMod) lowerShield(mc, player);
             return;
         }
 
+        // En yakın TNT'nin fuse'unu bul
         int minFuse = Integer.MAX_VALUE;
-        int tntCount = 0;
-
         for (TntEntity tnt : mc.world.getEntitiesByClass(TntEntity.class,
                 player.getBoundingBox().expand(RANGE), t -> true)) {
             if (player.squaredDistanceTo(tnt) <= RANGE * RANGE) {
                 minFuse = Math.min(minFuse, tnt.getFuse());
-                tntCount++;
             }
         }
 
-        if (tntCount > 0) {
-            noTntTicks = 0;
-
+        // Kalkan şu an basılı değilse
+        if (!shieldByMod) {
+            // Sadece en son anda bas
             if (minFuse <= RAISE_AT) {
-                if (!shieldByMod) {
-                    cancelAxeReturn(player);
-                    shieldByMod = raiseShield(mc, player);
-                } else {
-                    raiseShield(mc, player);
+                cancelAxeReturn(player);
+                if (raiseShield(mc, player)) {
+                    shieldByMod = true;
+                    shieldTimer = HOLD_TICKS; // kısa süre tut, sonra çek
                 }
-                shieldHoldTicks = 8;
-            } else if (shieldByMod && minFuse <= 12) {
-                raiseShield(mc, player);
-                shieldHoldTicks = 6;
             }
-        } else {
-            noTntTicks++;
         }
-
-        if (shieldByMod) {
-            if (shieldHoldTicks > 0) {
-                shieldHoldTicks--;
+        // Kalkan basılıysa
+        else {
+            if (shieldTimer > 0) {
+                // Hâlâ tutma süresi var → basılı tut
+                shieldTimer--;
                 raiseShield(mc, player);
-            } else if (noTntTicks >= 2) {
+            } else {
+                // Süre bitti → zorla çek (indir)
                 lowerShield(mc, player);
             }
         }
@@ -183,7 +175,7 @@ public class TrollPvpClient implements ClientModInitializer {
             previousSlot = -1;
         }
         shieldByMod = false;
-        shieldHoldTicks = 0;
+        shieldTimer = 0;
     }
 
     private static boolean shieldUp(ClientPlayerEntity player) {
@@ -219,7 +211,7 @@ public class TrollPvpClient implements ClientModInitializer {
     }
 
     private static int findShield(ClientPlayerEntity player) {
-        if (player.getInventory().getStack(2).isOf(Items.SHIELD)) return 2; // 3. slot öncelikli
+        if (player.getInventory().getStack(2).isOf(Items.SHIELD)) return 2; // 3. slot
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getStack(i).isOf(Items.SHIELD)) return i;
         }
@@ -269,7 +261,7 @@ public class TrollPvpClient implements ClientModInitializer {
     }
 
     private static int findAxe(ClientPlayerEntity player) {
-        if (player.getInventory().getStack(1).isIn(ItemTags.AXES)) return 1; // 2. slot öncelikli
+        if (player.getInventory().getStack(1).isIn(ItemTags.AXES)) return 1; // 2. slot
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getStack(i).isIn(ItemTags.AXES)) return i;
         }
