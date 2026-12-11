@@ -1,4 +1,4 @@
-package com.example.autoshield; // kendi paket adına göre düzelt
+package com.hakan.trollpvp;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -20,11 +20,10 @@ import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
 import org.lwjgl.glfw.GLFW;
 
-public class AutoShieldClient implements ClientModInitializer {
+public class TrollPvpClient implements ClientModInitializer {
 
     // ==================== AYARLAR ====================
     private static final int RAISE_AT = 5;        // fuse ≤ 5 → kalkan kaldır (ucu ucuna)
-    private static final int HOLD_AFTER = 6;      // kalkan indirdikten sonra bu kadar tick beklemeden tekrar bak
     private static final double RANGE = 10.0;
     private static final int TAP_TICKS = 3;
 
@@ -36,8 +35,8 @@ public class AutoShieldClient implements ClientModInitializer {
 
     private boolean shieldByMod = false;
     private int previousSlot = -1;
-    private int shieldHoldTicks = 0;     // kalkanı ne kadar tutacağız
-    private int noTntTicks = 0;          // TNT yokken sayaç
+    private int shieldHoldTicks = 0;
+    private int noTntTicks = 0;
 
     private int tapTicks = 0;
     private boolean tapActive = false;
@@ -127,7 +126,7 @@ public class AutoShieldClient implements ClientModInitializer {
         }
     }
 
-    // ==================== KALKAN (çoklu TNT düzeltmesi) ====================
+    // ==================== KALKAN (çoklu TNT) ====================
     private void tickShield(MinecraftClient mc, ClientPlayerEntity player) {
         if (!autoShield || mc.currentScreen != null) {
             if (shieldByMod) lowerShield(mc, player);
@@ -145,36 +144,30 @@ public class AutoShieldClient implements ClientModInitializer {
             }
         }
 
-        // TNT var mı?
         if (tntCount > 0) {
             noTntTicks = 0;
 
-            // Kritik seviyeye geldiyse kalkan kaldır / tut
             if (minFuse <= RAISE_AT) {
                 if (!shieldByMod) {
                     cancelAxeReturn(player);
                     shieldByMod = raiseShield(mc, player);
                 } else {
-                    raiseShield(mc, player); // basılı tut
+                    raiseShield(mc, player);
                 }
-                shieldHoldTicks = 8; // bir süre daha tut
-            }
-            // Henüz kritik değil ama kalkan açıksa ve yakınsa tutmaya devam et
-            else if (shieldByMod && minFuse <= 12) {
+                shieldHoldTicks = 8;
+            } else if (shieldByMod && minFuse <= 12) {
                 raiseShield(mc, player);
                 shieldHoldTicks = 6;
             }
         } else {
-            // Hiç TNT yok
             noTntTicks++;
         }
 
-        // Kalkan açıksa ve artık tutma süresi bittiyse indir
         if (shieldByMod) {
             if (shieldHoldTicks > 0) {
                 shieldHoldTicks--;
                 raiseShield(mc, player);
-            } else if (noTntTicks >= 2) { // 2 tick TNT yoksa indir
+            } else if (noTntTicks >= 2) {
                 lowerShield(mc, player);
             }
         }
@@ -226,8 +219,7 @@ public class AutoShieldClient implements ClientModInitializer {
     }
 
     private static int findShield(ClientPlayerEntity player) {
-        // 3. slot (index 2) öncelikli
-        if (player.getInventory().getStack(2).isOf(Items.SHIELD)) return 2;
+        if (player.getInventory().getStack(2).isOf(Items.SHIELD)) return 2; // 3. slot öncelikli
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getStack(i).isOf(Items.SHIELD)) return i;
         }
@@ -277,8 +269,7 @@ public class AutoShieldClient implements ClientModInitializer {
     }
 
     private static int findAxe(ClientPlayerEntity player) {
-        // 2. slot (index 1) öncelikli
-        if (player.getInventory().getStack(1).isIn(ItemTags.AXES)) return 1;
+        if (player.getInventory().getStack(1).isIn(ItemTags.AXES)) return 1; // 2. slot öncelikli
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getStack(i).isIn(ItemTags.AXES)) return i;
         }
