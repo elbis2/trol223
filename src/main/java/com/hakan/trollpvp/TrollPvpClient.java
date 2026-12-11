@@ -22,12 +22,12 @@ import org.lwjgl.glfw.GLFW;
 
 public class TrollPvpClient implements ClientModInitializer {
 
-    // --- AYARLAR ---
-    // Kalkanı çok daha geç kaldırıyoruz (ucu ucuna)
-    private static final int RAISE_AT = 5;        // fuse ≤ 5 olunca kalkan kalkar (önceden 8'di)
-    private static final int HOLD_WINDOW = 9;     // yakın TNT varsa kalkanı tutmaya devam et
-    private static final double RANGE = 9.0;
-    private static final int TAP_TICKS = 2;
+    // ==================== AYARLAR ====================
+    // Kalkanı çok geç (ucu ucuna) kaldırmak için
+    private static final int RAISE_AT = 4;        // fuse ≤ 4 olunca kaldır (çok geç)
+    private static final int HOLD_WINDOW = 8;     // bu değere kadar kalkanı tut
+    private static final double RANGE = 9.5;
+    private static final int TAP_TICKS = 3;       // W-tap süresi (daha iyi his)
 
     private enum Tap { W, S, KAPALI }
 
@@ -40,7 +40,11 @@ public class TrollPvpClient implements ClientModInitializer {
     private int lowerDelay;
     private int tapTicks;
     private boolean tapActive;
+
+    // Balta için
     private int axeCooldown;
+    private int axeReturnSlot = -1;
+    private int axeReturnTicks;
 
     @Override
     public void onInitializeClient() {
@@ -57,15 +61,15 @@ public class TrollPvpClient implements ClientModInitializer {
 
             while (shieldKey.wasPressed()) {
                 autoShield = !autoShield;
-                say(player, "Otomatik kalkan: " + (autoShield ? "AÇIK" : "KAPALI"));
+                say(player, "Otomatik kalkan: " + (autoShield ? "§aAÇIK" : "§cKAPALI"));
             }
             while (axeKey.wasPressed()) {
                 autoAxe = !autoAxe;
-                say(player, "Otomatik balta: " + (autoAxe ? "AÇIK" : "KAPALI"));
+                say(player, "Otomatik balta: " + (autoAxe ? "§aAÇIK" : "§cKAPALI"));
             }
             while (tapKey.wasPressed()) {
                 tapMode = Tap.values()[(tapMode.ordinal() + 1) % Tap.values().length];
-                say(player, "Tap modu: " + tapMode);
+                say(player, "Tap modu: §e" + tapMode);
             }
 
             tickTap(mc);
@@ -73,6 +77,7 @@ public class TrollPvpClient implements ClientModInitializer {
             tickAxe(mc, player);
         });
 
+        // W-Tap / S-Tap tetikleyici
         AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
             MinecraftClient mc = MinecraftClient.getInstance();
             if (world.isClient() && player == mc.player && tapMode != Tap.KAPALI
@@ -91,71 +96,96 @@ public class TrollPvpClient implements ClientModInitializer {
     }
 
     private static void say(ClientPlayerEntity player, String message) {
-        player.sendMessage(Text.literal("§7[Troll] §f" + message), true);
+        player.sendMessage(Text.literal("§8[§bTroll§8] §f" + message), true);
     }
 
     private void reset() {
         shieldByMod = false;
         previousSlot = -1;
+        lowerDelay = 0;
         tapTicks = 0;
         tapActive = false;
         axeCooldown = 0;
+        axeReturnSlot = -1;
+        axeReturnTicks = 0;
     }
 
-    // ==================== W / S TAP ====================
+    // ==================== W / S TAP (iyileştirilmiş) ====================
     private void tickTap(MinecraftClient mc) {
         if (tapTicks > 0 && mc.currentScreen == null) {
             tapTicks--;
             tapActive = true;
+
+            // Forward'ı kes
             mc.options.forwardKey.setPressed(false);
+
             if (tapMode == Tap.S) {
                 mc.options.backKey.setPressed(true);
             }
         } else if (tapActive) {
             tapActive = false;
             if (mc.currentScreen == null) {
+                // Tuşları gerçek duruma geri döndür
                 KeyBinding.updatePressedStates();
             }
         }
     }
 
-    // ==================== KALKAN (çok daha geç) ====================
+    // ==================== KALKAN (çoklu TNT düzeltmesi) ====================
     private void tickShield(MinecraftClient mc, ClientPlayerEntity player) {
-        int fuse = Integer.MAX_VALUE;
+        int minFuse = Integer.MAX_VALUE;
 
         if (autoShield && mc.currentScreen == null) {
-            for (TntEntity tnt : mc.world.getEntitiesByClass(TntEntity.class,
-                    player.getBoundingBox().expand(RANGE), t -> true)) {
-                if (player.squaredDistanceTo(tnt) <= RANGE * RANGE) {
-                    fuse = Math.min(fuse, tnt.getFuse());
+            for (TntEntity tnt : mc.world.getEntitiesByClass(
+                    TntEntity.class,
+                    player.getBoundingBox().expand(RANGE),
+                    t -> true)) {
+
+                double distSq = player.squaredDistanceTo(tnt);
+                if (distSq <= RANGE * RANGE) {
+                    minFuse = Math.min(minFuse, tnt.getFuse());
                 }
             }
         }
 
+        // Kalkan şu an mod tarafından tutulmuyorsa
         if (!shieldByMod) {
             // Sadece gerçekten son anda kaldır
-            if (fuse > RAISE_AT || shieldUp(player)) return;
+            if (minFuse > RAISE_AT) return;
+            if (shieldUp(player)) return;
+
+            // Balta dönüşünü iptal et (kalkan öncelikli)
+            cancelAxeReturn(player);
 
             shieldByMod = raiseShield(mc, player);
-            lowerDelay = 3;
-        } else {
-            if (fuse <= HOLD_WINDOW) {
-                // Hâlâ yakın TNT var → kalkanı tutmaya devam et
-                lowerDelay = 3;
+            lowerDelay = 2;
+        }
+        // Kalkan mod tarafından tutuluyorsa
+        else {
+            if (minFuse <= HOLD_WINDOW) {
+                // Hâlâ kritik TNT var → tutmaya devam et
+                lowerDelay = 2;
                 raiseShield(mc, player);
             } else if (--lowerDelay > 0) {
+                // Kısa süre daha tut
                 raiseShield(mc, player);
             } else {
-                // Artık yakın TNT yok → kalkanı indir
-                mc.options.useKey.setPressed(false);
-                mc.interactionManager.stopUsingItem(player);
-                if (previousSlot >= 0) {
-                    player.getInventory().setSelectedSlot(previousSlot);
-                }
-                previousSlot = -1;
-                shieldByMod = false;
+                // Artık kritik TNT yok → indir
+                lowerShield(mc, player);
             }
         }
+    }
+
+    private void lowerShield(MinecraftClient mc, ClientPlayerEntity player) {
+        mc.options.useKey.setPressed(false);
+        if (player.isUsingItem()) {
+            mc.interactionManager.stopUsingItem(player);
+        }
+        if (previousSlot >= 0) {
+            player.getInventory().setSelectedSlot(previousSlot);
+            previousSlot = -1;
+        }
+        shieldByMod = false;
     }
 
     private static boolean shieldUp(ClientPlayerEntity player) {
@@ -165,20 +195,26 @@ public class TrollPvpClient implements ClientModInitializer {
     private boolean raiseShield(MinecraftClient mc, ClientPlayerEntity player) {
         boolean offhand = player.getOffHandStack().isOf(Items.SHIELD);
         int slot = offhand ? -1 : findShield(player);
+
         if (!offhand && slot < 0) return false;
 
-        ItemStack shield = offhand ? player.getOffHandStack() : player.getInventory().getStack(slot);
+        ItemStack shieldStack = offhand ? player.getOffHandStack() : player.getInventory().getStack(slot);
 
-        if (player.getItemCooldownManager().isCoolingDown(shield)) {
+        // Cooldown varsa kaldırma
+        if (player.getItemCooldownManager().isCoolingDown(shieldStack)) {
             mc.options.useKey.setPressed(false);
             return shieldByMod;
         }
 
+        // Slot değiştir (gerekirse)
         if (!offhand && player.getInventory().getSelectedSlot() != slot) {
-            if (previousSlot < 0) previousSlot = player.getInventory().getSelectedSlot();
+            if (previousSlot < 0) {
+                previousSlot = player.getInventory().getSelectedSlot();
+            }
             player.getInventory().setSelectedSlot(slot);
         }
 
+        // Kalkanı aktif et
         if (!shieldUp(player)) {
             if (player.isUsingItem()) {
                 mc.interactionManager.stopUsingItem(player);
@@ -199,26 +235,61 @@ public class TrollPvpClient implements ClientModInitializer {
         return -1;
     }
 
-    // ==================== OTOMATİK BALTA (daha doğal) ====================
+    // ==================== OTOMATİK BALTA (slot değiştirerek) ====================
     private void tickAxe(MinecraftClient mc, ClientPlayerEntity player) {
+        // Dönüş sayacı
+        if (axeReturnTicks > 0) {
+            if (--axeReturnTicks == 0) {
+                cancelAxeReturn(player);
+            }
+        }
+
         if (axeCooldown > 0) {
             axeCooldown--;
             return;
         }
 
-        if (!autoAxe || shieldByMod || player.isUsingItem() || mc.currentScreen != null) return;
-
-        // Sadece elinde balta varken çalışsın → doğal görünsün
-        ItemStack held = player.getMainHandStack();
-        if (!held.isIn(ItemTags.AXES)) return;
+        if (!autoAxe || shieldByMod || player.isUsingItem() || mc.currentScreen != null) {
+            return;
+        }
 
         if (!(mc.crosshairTarget instanceof EntityHitResult hit)) return;
         if (!(hit.getEntity() instanceof PlayerEntity target)) return;
         if (!target.isAlive() || !target.isBlocking()) return;
 
-        // Elinde balta var + karşıdaki kalkan açmış → vur
+        // Balta slotunu bul (önce 2. slot = index 1)
+        int axeSlot = findAxe(player);
+        if (axeSlot < 0) return;
+
+        int currentSlot = player.getInventory().getSelectedSlot();
+
+        // Slot değiştir
+        if (currentSlot != axeSlot) {
+            axeReturnSlot = currentSlot;
+            axeReturnTicks = 5; // biraz daha uzun tut, doğal görünsün
+            player.getInventory().setSelectedSlot(axeSlot);
+        }
+
+        // Vur
         mc.interactionManager.attackEntity(player, target);
         player.swingHand(Hand.MAIN_HAND);
-        axeCooldown = 8; // biraz daha yavaş, insan gibi
+        axeCooldown = 9;
+    }
+
+    private void cancelAxeReturn(ClientPlayerEntity player) {
+        if (axeReturnSlot >= 0) {
+            player.getInventory().setSelectedSlot(axeReturnSlot);
+            axeReturnSlot = -1;
+        }
+        axeReturnTicks = 0;
+    }
+
+    // Önce 2. slot (index 1), sonra diğerleri
+    private static int findAxe(ClientPlayerEntity player) {
+        if (player.getInventory().getStack(1).isIn(ItemTags.AXES)) return 1;
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getStack(i).isIn(ItemTags.AXES)) return i;
+        }
+        return -1;
     }
 }
